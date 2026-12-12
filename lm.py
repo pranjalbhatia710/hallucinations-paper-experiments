@@ -156,8 +156,9 @@ class LM:
         # ------------------------------------------------------------------
         # 1. Cache lookup
         # ------------------------------------------------------------------
+        # Usage accounting distinguishes requests even when disk caching is disabled.
+        key = self._make_key(prompt, system_message, seed_str, output_mode, kwargs)
         if self._cache_enabled:
-            key = self._make_key(prompt, system_message, seed_str, output_mode, kwargs)
             cached = self.cached_get(key)
             if cached is not None:
                 if output_mode == "with_usage":
@@ -185,12 +186,6 @@ class LM:
                 response = self._generate(
                     prompt, system_message, seed_str, output_mode=output_mode, **kwargs
                 )
-                if self._cache_enabled:
-                    self.cached_set(key, response)
-                if output_mode == "with_usage":
-                    assert len(response) == 2
-                    self.add_usage(key, response[1])
-                return response
             except Exception as e:
                 last_err = e
                 logger.warning(f"{self.model_name} failed on {prompt[:50]!r}:\nException {e}")
@@ -199,6 +194,14 @@ class LM:
                 print(f"Attempt {a + 1} of {attempts} failed. Retrying after sleeping 1 second.")
                 time.sleep(1)
                 continue
+
+            # A local failure must not repeat a successful provider request.
+            if self._cache_enabled:
+                self.cached_set(key, response)
+            if output_mode == "with_usage":
+                assert len(response) == 2
+                self.add_usage(key, response[1])
+            return response
 
         # If we get here, all retries failed
         raise RuntimeError(f"{self.model_name} failed on prompt {prompt[:1000]!r}: {last_err}")
@@ -309,7 +312,7 @@ class LM:
         Note: kwargs are hashed via `repr(tuple(sorted(kwargs.items())))`, so
         callers should only pass values with stable string representations.
         """
-        if not self._cache_enabled:
+        if not self._cache_enabled and output_mode != "with_usage":
             return ""
 
         key_tuple = (
